@@ -471,6 +471,41 @@ flexible than providing it in the signature (if the function is called more than
 once), avoids altering the function's signature in a Gin-dependent way, and may
 yield more readable code, so this approach should generally be preferred.
 
+## Deferring parameters with `gin.DEFER`
+
+When a caller conditionally overrides a configurable parameter—or when an outer
+`@gin.configurable` forwards a parameter to an inner `@gin.configurable`—passing
+`None` or a default value explicitly will overwrite any Gin binding on the
+callee. You can pass `gin.DEFER` instead to tell Gin to treat the argument as
+omitted:
+
+```python
+@gin.configurable
+def foo(var: int | None = gin.DEFER):
+  bar(var=var)
+
+@gin.configurable
+def bar(var: int | None = None):
+  print(var)
+```
+
+When `gin.DEFER` is passed for a positional or keyword argument:
+
+1.  If the callee has a Gin binding for that parameter, Gin supplies it (and
+    records it in the operative config).
+2.  Otherwise, the callee falls back to its own Python default value (or raises
+    an error if the parameter is `gin.REQUIRED` or has no default).
+
+`gin.DEFER` is also useful at call sites for conditional overrides without
+building temporary `kwargs` dicts:
+
+```python
+bar(var=override if override is not None else gin.DEFER)
+```
+
+Like `gin.REQUIRED`, `gin.DEFER` is not allowed for unnamed `*args` vararg
+parameters.
+
 ## Importing modules from within a Gin file
 
 Most Gin files will depend on a number of modules having been imported (to
