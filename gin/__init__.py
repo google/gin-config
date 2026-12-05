@@ -25,6 +25,7 @@ from gin.config import constant
 from gin.config import constants_from_enum
 from gin.config import current_scope
 from gin.config import current_scope_str
+from gin.config import DEFER
 from gin.config import enter_interactive_mode
 from gin.config import exit_interactive_mode
 from gin.config import external_configurable
