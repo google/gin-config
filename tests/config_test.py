@@ -1856,6 +1856,76 @@ class ConfigTest(absltest.TestCase):
     self.assertEqual(positional, 'positional')
     self.assertEqual(kwarg, 'a value')
 
+  def testDeferKwargs(self):
+    # Falls back to Python default when unbound in Gin.
+    self.assertEqual(
+        required_args(1, 2, 3, kwarg1=config.DEFER, kwarg2=config.DEFER),
+        (1, 2, 3, 4, 5, 6))
+
+    # Uses Gin binding when bound in Gin.
+    config.bind_parameter('scope/required_args.kwarg1', 40)
+    with config.config_scope('scope'):
+      self.assertEqual(
+          required_args(1, 2, 3, kwarg1=config.DEFER, kwarg2=config.DEFER),
+          (1, 2, 3, 40, 5, 6))
+      op_cfg = config.operative_config_str()
+      self.assertIn('scope/required_args.kwarg1 = 40', op_cfg)
+      self.assertIn('scope/required_args.kwarg2 = 5', op_cfg)
+
+  def testDeferArgs(self):
+    # Unbound positional arg with no default raises TypeError.
+    with self.assertRaisesRegex(TypeError, 'arg1'):
+      required_args(config.DEFER, 2, 3)
+
+    # Uses Gin binding for positional args, falls back to default for others.
+    config.bind_parameter('scope/required_args.arg1', 10)
+    config.bind_parameter('scope/required_args.kwarg1', 40)
+    with config.config_scope('scope'):
+      self.assertEqual(
+          required_args(config.DEFER, 2, 3, config.DEFER, config.DEFER),
+          (10, 2, 3, 40, 5, 6))
+
+  def testDeferWithVargs(self):
+    config.bind_parameter('scope/required_with_vargs.arg1', 10)
+    with config.config_scope('scope'):
+      expected = (10, 2, 3, (4, 5), {'kwarg1': 6})
+      actual = required_with_vargs(config.DEFER, 2, 3, 4, 5, kwarg1=6)
+      self.assertEqual(expected, actual)
+
+  def testDeferDisallowedInVargs(self):
+    with self.assertRaisesRegex(ValueError, 'not allowed'):
+      required_with_vargs(1, 2, 3, config.DEFER)
+
+  def testDeferWithVkwargs(self):
+    config.bind_parameter('scope/required_with_vkwargs.kwarg6', 7)
+    with config.config_scope('scope'):
+      expected = (1, 2, 3, 4, 5, 6, {'kwarg6': 7})
+      actual = required_with_vkwargs(
+          1,
+          2,
+          3,
+          kwarg1=config.DEFER,
+          kwarg6=config.DEFER,
+          kwarg7=config.DEFER)
+      self.assertEqual(expected, actual)
+
+  def testDeferRespectsSignatureRequired(self):
+    expected_err_regexp = (
+        r'Required bindings for `required_as_kwarg_default` not provided in '
+        r"config: \['required_kwarg'\]")
+    with self.assertRaisesRegex(RuntimeError, expected_err_regexp):
+      required_as_kwarg_default('positional', required_kwarg=config.DEFER)
+    with self.assertRaisesRegex(RuntimeError, expected_err_regexp):
+      required_as_kwarg_default('positional', config.DEFER)
+
+    config.bind_parameter('required_as_kwarg_default.required_kwarg', 'bound')
+    self.assertEqual(
+        required_as_kwarg_default('positional', required_kwarg=config.DEFER),
+        ('positional', 'bound'))
+    self.assertEqual(
+        required_as_kwarg_default('positional', config.DEFER),
+        ('positional', 'bound'))
+
   def testRequiredInSignatureDenylistAllowlist(self):
     expected_err_regexp = (
         r"Argument 'arg' of 'test_required_denylist' \('<function .+>'\) "

@@ -412,8 +412,11 @@ _LOCATION_PREFIXES = ['']
 
 # Value to represent required parameters.
 REQUIRED: Any = object()
-# Add it to constants.
+# Value to represent deferred parameters (fall back to Gin binding or default).
+DEFER: Any = object()
+# Add them to constants.
 _CONSTANTS['gin.REQUIRED'] = REQUIRED
+_CONSTANTS['gin.DEFER'] = DEFER
 
 
 def _find_class_construction_fn(cls):
@@ -1027,6 +1030,7 @@ def clear_config(clear_constants=False):
   if clear_constants:
     _CONSTANTS.clear()
     _CONSTANTS['gin.REQUIRED'] = REQUIRED
+    _CONSTANTS['gin.DEFER'] = DEFER
   else:
     saved_constants = _CONSTANTS.copy()
     _CONSTANTS.clear()  # Clear then redefine constants (re-adding bindings).
@@ -1505,6 +1509,7 @@ def _make_gin_wrapper(fn, fn_or_cls, name, selector, allowlist, denylist):
     signature_fn = _find_class_construction_fn(fn_or_cls)
   signature_required_kwargs = _get_validated_required_kwargs(
       signature_fn, fn_descriptor, allowlist, denylist)
+  signature_kwarg_defaults = _get_kwarg_defaults(signature_fn)
   initial_configurable_defaults = _get_default_configurable_parameter_values(
       signature_fn, allowlist, denylist)
 
@@ -1516,22 +1521,30 @@ def _make_gin_wrapper(fn, fn_or_cls, name, selector, allowlist, denylist):
     gin_bound_args = list(new_kwargs.keys())
     scope_str = '/'.join(current_scope())
 
+    kwargs = {k: v for k, v in kwargs.items() if v is not DEFER}
+
     arg_names = _get_supplied_positional_parameter_names(signature_fn, args)
 
     for arg in args[len(arg_names):]:
-      if arg is REQUIRED:
+      if arg is REQUIRED or arg is DEFER:
+        sentinel_name = 'gin.REQUIRED' if arg is REQUIRED else 'gin.DEFER'
         raise ValueError(
-            'gin.REQUIRED is not allowed for unnamed (vararg) parameters. If '
-            'the function being called is wrapped by a non-Gin decorator, '
+            f'{sentinel_name} is not allowed for unnamed (vararg) parameters. '
+            'If the function being called is wrapped by a non-Gin decorator, '
             'try explicitly providing argument names for positional '
             'parameters.')
 
     required_arg_names = []
     required_arg_indexes = []
+    deferred_arg_names = []
+    deferred_arg_indexes = []
     for i, arg in enumerate(args[:len(arg_names)]):
       if arg is REQUIRED:
         required_arg_names.append(arg_names[i])
         required_arg_indexes.append(i)
+      elif arg is DEFER:
+        deferred_arg_names.append(arg_names[i])
+        deferred_arg_indexes.append(i)
 
     caller_required_kwargs = []
     for kwarg, value in kwargs.items():
@@ -1541,9 +1554,10 @@ def _make_gin_wrapper(fn, fn_or_cls, name, selector, allowlist, denylist):
     # If the caller passed arguments as positional arguments that correspond to
     # a keyword arg in new_kwargs, remove the keyword argument from new_kwargs
     # to let the caller win and avoid throwing an error. Unless it is an arg
-    # marked as REQUIRED.
+    # marked as REQUIRED or DEFER.
     for arg_name in arg_names:
-      if arg_name not in required_arg_names:
+      if (arg_name not in required_arg_names and
+          arg_name not in deferred_arg_names):
         new_kwargs.pop(arg_name, None)
 
     # Get default values for configurable parameters.
@@ -1553,9 +1567,9 @@ def _make_gin_wrapper(fn, fn_or_cls, name, selector, allowlist, denylist):
 
     # Remove any values from the operative config that are overridden by the
     # caller. These can't be configured, so they won't be logged. We skip values
-    # that are marked as REQUIRED.
+    # that are marked as REQUIRED or DEFER.
     for k in arg_names:
-      if k not in required_arg_names:
+      if k not in required_arg_names and k not in deferred_arg_names:
         operative_parameter_values.pop(k, None)
     for k in kwargs:
       if k not in caller_required_kwargs:
@@ -1579,6 +1593,13 @@ def _make_gin_wrapper(fn, fn_or_cls, name, selector, allowlist, denylist):
 
     # Validate args marked as REQUIRED have been bound in the Gin config.
     missing_required_params = []
+    for required_kwarg in signature_required_kwargs:
+      if ((required_kwarg not in arg_names or
+           required_kwarg in deferred_arg_names) and  # not a positional arg
+          required_kwarg not in kwargs and  # or a keyword arg
+          required_kwarg not in new_kwargs):  # or bound in config
+        missing_required_params.append(required_kwarg)
+
     new_args = list(args)
     for i, arg_name in zip(required_arg_indexes, required_arg_names):
       if arg_name not in new_kwargs:
@@ -1586,12 +1607,6 @@ def _make_gin_wrapper(fn, fn_or_cls, name, selector, allowlist, denylist):
       else:
         new_args[i] = new_kwargs.pop(arg_name)
 
-    # Validate kwargs marked as REQUIRED have been bound in the Gin config.
-    for required_kwarg in signature_required_kwargs:
-      if (required_kwarg not in arg_names and  # not a positional arg
-          required_kwarg not in kwargs and  # or a keyword arg
-          required_kwarg not in new_kwargs):  # or bound in config
-        missing_required_params.append(required_kwarg)
     for required_kwarg in caller_required_kwargs:
       if required_kwarg not in new_kwargs:
         missing_required_params.append(required_kwarg)
@@ -1606,6 +1621,28 @@ def _make_gin_wrapper(fn, fn_or_cls, name, selector, allowlist, denylist):
       minimal_selector = _REGISTRY.minimal_selector(current_selector)
       err_str = err_str.format(minimal_selector, missing_required_params)
       raise RuntimeError(err_str)
+
+    # Resolve args marked as DEFER: use Gin binding if present, else default.
+    unresolved_deferred_index = None
+    unresolved_deferred_names = set()
+    for i, arg_name in zip(deferred_arg_indexes, deferred_arg_names):
+      if arg_name in new_kwargs:
+        new_args[i] = new_kwargs.pop(arg_name)
+      elif arg_name in signature_kwarg_defaults:
+        new_args[i] = signature_kwarg_defaults[arg_name]
+      else:
+        unresolved_deferred_names.add(arg_name)
+        if unresolved_deferred_index is None:
+          unresolved_deferred_index = i
+
+    if unresolved_deferred_index is not None:
+      # No Gin binding and no Python default for a deferred positional arg.
+      # Convert remaining positional args from that point into kwargs so Python
+      # raises a clear TypeError for the missing argument.
+      for j in range(unresolved_deferred_index, len(arg_names)):
+        if arg_names[j] not in unresolved_deferred_names:
+          kwargs[arg_names[j]] = new_args[j]
+      new_args = new_args[:unresolved_deferred_index]
 
     # Now, update with the caller-supplied `kwargs`, allowing the caller to have
     # the final say on keyword argument values.
@@ -1623,7 +1660,8 @@ def _make_gin_wrapper(fn, fn_or_cls, name, selector, allowlist, denylist):
           if unbound_positional_args:
             caller_supplied_args = list(
                 set(arg_names + list(kwargs)) -
-                set(required_arg_names + list(caller_required_kwargs)))
+                set(required_arg_names + deferred_arg_names +
+                    list(caller_required_kwargs)))
             fmt = ('\n  No values supplied by Gin or caller for arguments: {}'
                    '\n  Gin had values bound for: {gin_bound_args}'
                    '\n  Caller supplied values for: {caller_supplied_args}')
