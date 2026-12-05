@@ -84,10 +84,18 @@ def _parse_config_path(config_path: str) -> str:
   spec = importlib.util.find_spec(pkg)  # type: ignore
   if spec is None:
     raise ValueError('Package not found', pkg)
-  file_sys_path = spec.origin
-  # file_sys_path often ends with __init__.py.
-  path = os.path.join(os.path.dirname(file_sys_path), filename)  # pyrefly: ignore[no-matching-overload]
-  return path
+  if spec.origin is not None:
+    return os.path.join(os.path.dirname(spec.origin), filename)
+
+  # Namespace packages have no origin and may span multiple directories.
+  locations = spec.submodule_search_locations
+  if not locations:
+    raise ValueError('Package not found', pkg)
+  for location in locations:
+    path = os.path.join(location, filename)
+    if os.path.isfile(path):
+      return path
+  return os.path.join(locations[0], filename)
 
 # Register TF file reader for Gin's parse_config_file.
 config.register_file_reader(system_path_reader, system_path_file_exists)
