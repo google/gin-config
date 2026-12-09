@@ -1410,10 +1410,33 @@ def _get_bindings(
   return new_kwargs
 
 
+def _get_configurable_kwarg_defaults(
+    configurable_: Configurable,
+) -> Dict[str, Any]:
+  """Returns default values for configurable parameters of `configurable_`."""
+  signature_fn = configurable_.wrapped
+  if inspect.isclass(signature_fn):
+    signature_fn = _find_class_construction_fn(signature_fn)
+  while hasattr(signature_fn, '__wrapped__'):
+    signature_fn = signature_fn.__wrapped__
+  defaults = _get_kwarg_defaults(signature_fn)
+  allowlist = configurable_.allowlist
+  denylist = configurable_.denylist
+  return {
+      k: v
+      for k, v in defaults.items()
+      if (not allowlist or k in allowlist)
+      and (not denylist or k not in denylist)
+      and v is not REQUIRED
+      and v is not DEFER
+  }
+
+
 def get_bindings(
     fn_or_cls_or_selector: _FnOrClsOrSelector,
     resolve_references: bool = True,
     inherit_scopes: bool = True,
+    include_defaults: bool = False,
 ) -> Dict[str, Any]:
   """Returns the bindings associated with the given configurable.
 
@@ -1438,6 +1461,9 @@ def get_bindings(
     inherit_scopes: If False, only match the exact scope (so
       `get_bindings('scope1/fn')` do not match `scope1/scope2/fn`, nor `fn` but
       only the exact 'scope1/fn').
+    include_defaults: If True, also include default values from the
+      configurable's signature for configurable parameters not explicitly bound
+      in Gin (excluding `gin.REQUIRED` and `gin.DEFER` sentinels).
 
   Returns:
     The bindings kwargs injected by Gin.
@@ -1449,9 +1475,12 @@ def get_bindings(
       inherit_scopes=inherit_scopes,
   )
   if resolve_references:
-    return copy.deepcopy(bindings_kwargs)
-  else:
-    return bindings_kwargs
+    bindings_kwargs = copy.deepcopy(bindings_kwargs)
+  if include_defaults:
+    defaults = _get_configurable_kwarg_defaults(_REGISTRY[selector])
+    defaults.update(bindings_kwargs)
+    return defaults
+  return bindings_kwargs
 
 
 def get_configurable(

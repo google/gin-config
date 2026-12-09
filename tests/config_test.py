@@ -2653,6 +2653,66 @@ class ConfigTest(absltest.TestCase):
         'configurable1', resolve_references=False)['non_kwarg']
     self.assertIsInstance(non_kwarg, config.ConfigurableReference)
 
+  def testGetBindingsIncludeDefaults(self):
+    self.assertDictEqual(
+        config.get_bindings('configurable1', include_defaults=True),
+        {'kwarg1': None, 'kwarg2': None, 'kwarg3': None},
+    )
+    self.assertDictEqual(
+        config.get_bindings(ConfigurableClass, include_defaults=True),
+        {'kwarg1': None, 'kwarg2': None},
+    )
+
+    config_str = """
+      configurable1.non_kwarg = 'bound'
+      configurable1.kwarg2 = 123
+      scope/configurable1.kwarg3 = 456
+    """
+    config.parse_config(config_str)
+
+    self.assertDictEqual(
+        config.get_bindings(fn1, include_defaults=True),
+        {'non_kwarg': 'bound', 'kwarg1': None, 'kwarg2': 123, 'kwarg3': None},
+    )
+    with config.config_scope('scope'):
+      self.assertDictEqual(
+          config.get_bindings(fn1, include_defaults=True),
+          {'non_kwarg': 'bound', 'kwarg1': None, 'kwarg2': 123, 'kwarg3': 456},
+      )
+
+  def testGetBindingsIncludeDefaultsFiltersListsAndSentinels(self):
+    @config.configurable(allowlist=['a', 'b', 'req'])
+    def fn_allowlist(
+        a=1,
+        *,
+        b=2,
+        c=3,
+        req=config.REQUIRED,
+    ):
+      return a, b, c, req
+
+    @config.configurable(denylist=['hidden'])
+    def fn_denylist(visible=10, hidden=20):
+      return visible, hidden
+
+    self.assertDictEqual(
+        config.get_bindings(fn_allowlist, include_defaults=True),
+        {'a': 1, 'b': 2},
+    )
+    self.assertDictEqual(
+        config.get_bindings(fn_denylist, include_defaults=True),
+        {'visible': 10},
+    )
+
+    config.parse_config("""
+      fn_allowlist.a = 99
+      fn_allowlist.req = 'provided'
+    """)
+    self.assertDictEqual(
+        config.get_bindings(fn_allowlist, include_defaults=True),
+        {'a': 99, 'b': 2, 'req': 'provided'},
+    )
+
   def testGetBindingsUnknown(self):
     expected_msg = 'Could not find .* in the Gin registry'
     with self.assertRaisesRegex(ValueError, expected_msg):
