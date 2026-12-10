@@ -19,7 +19,9 @@ from __future__ import division
 from __future__ import print_function
 
 import os
+from pathlib import Path
 import sys
+import tempfile
 
 from absl.testing import absltest
 
@@ -33,6 +35,27 @@ class ResourceReaderTest(absltest.TestCase):
     super(ResourceReaderTest, self).__init__(*args, **kwargs)
     config.register_file_reader(resource_reader.system_path_reader,
                                 resource_reader.system_path_file_exists)
+
+  def testParseConfigFromNamespacePackage(self):
+    self.addCleanup(config.clear_config)
+    with tempfile.TemporaryDirectory() as temp:
+      first = Path(temp) / 'first'
+      second = Path(temp) / 'second'
+      for root in (first, second):
+        (root / 'gin_test_namespace').mkdir(parents=True)
+      (second / 'gin_test_namespace' / 'base.gin').write_text(
+          'namespace_setting = 509\n', encoding='utf-8')
+      entry = first / 'entry.gin'
+      entry.write_text("include 'gin_test_namespace/base.gin'\n", encoding='utf-8')
+
+      with absltest.mock.patch.object(
+          sys, 'path', [str(first), str(second)] + sys.path):
+        config.parse_config_file(str(entry))
+        self.assertEqual(config.query_parameter('namespace_setting/macro.value'),
+                         509)
+        self.assertFalse(
+            resource_reader.system_path_file_exists(
+                'gin_test_namespace/missing.gin'))
 
   def testParseConfigFromPythonSystemPath(self):
     """Load config only found in python system path."""
