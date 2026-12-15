@@ -282,20 +282,36 @@ class ConfigParser(object):
         return value
     self._raise_syntax_error('Unable to parse value.')
 
+  def _next_token(self):
+    """Returns the next token, reporting tokenizer errors as syntax errors."""
+    try:
+      return next(self._token_generator)
+    except tokenize.TokenError as e:
+      # E.g. an unclosed bracket: the tokenizer reaches the end of the input
+      # inside a multi-line statement.
+      position = e.args[1] if len(e.args) > 1 else (1, 0)
+      line_content = self._current_token.line if self._current_token else ''  # pyrefly: ignore[missing-attribute]
+      location = Location(
+          filename=self._filename,
+          line_num=position[0],
+          char_num=position[1],
+          line_content=line_content)
+      raise SyntaxError(str(e.args[0]), location) from e
+
   def _advance_one_token(self):
-    self._current_token = next(self._token_generator)
+    self._current_token = self._next_token()
     # Certain symbols (e.g., "$") cause ERRORTOKENs on all preceding space
     # characters. Find the first non-space or non-ERRORTOKEN token.
     while (self._current_token.type == tokenize.ERRORTOKEN and
            self._current_token.string in ' \t'):
-      self._current_token = next(self._token_generator)
+      self._current_token = self._next_token()
 
   def advance_one_line(self):
     """Advances to next line."""
 
     current_line = self._current_token.start[0]  # Line number.  # pyrefly: ignore[missing-attribute]
     while current_line == self._current_token.start[0]:  # pyrefly: ignore[missing-attribute]
-      self._current_token = next(self._token_generator)
+      self._current_token = self._next_token()
 
   @contextlib.contextmanager
   def _block_scope(self):
