@@ -150,6 +150,23 @@ class ConfigParserTest(absltest.TestCase):
       parsed_value = self._parse_value(literal)
       self.assertEqual(value, parsed_value)
 
+  def testUnclosedBracketIsASyntaxError(self):
+    # The tokenizer reports these as `tokenize.TokenError`, without a location.
+    for config in ('scope/some_fn.arg = [1, 2', 'some_fn.arg = {"a": (1, 2}',
+                   'some_fn.arg = ' + '[' * 5000 + ']' * 5000):
+      with self.assertRaises(SyntaxError) as assert_raises:
+        self._parse_config(config)
+      self.assertEqual(assert_raises.exception.lineno, 1)
+
+  def testUnclosedBracketLocation(self):
+    with self.assertRaises(SyntaxError) as assert_raises:
+      self._parse_config("""
+        some_fn.arg1 = 1
+        some_fn.arg2 = [1,
+                        2
+      """)
+    self.assertGreaterEqual(assert_raises.exception.lineno, 3)
+
   def testInvalidBasicType(self):
     with self.assertRaises(SyntaxError) as assert_raises:
       self._parse_config("""
