@@ -2219,6 +2219,51 @@ class ConfigTest(absltest.TestCase):
     self.assertTrue(config.config_is_locked())
     self.assertEqual(configurable2(1), (1, 3))
 
+  def testUnlockConfigRestoresLockAfterBindingError(self):
+    config.finalize()
+    with self.assertRaises(ValueError):
+      with config.unlock_config():
+        config.bind_parameter('configurable2.kwarg1', 3)
+        config.bind_parameter('configurable2.invalid_kwarg', 4)
+
+    self.assertTrue(config.config_is_locked())
+    self.assertEqual(configurable2(1), (1, 3))
+    with self.assertRaises(RuntimeError):
+      config.bind_parameter('configurable2.kwarg1', 5)
+
+  def testNestedUnlockConfigRestoresLockAfterError(self):
+    config.finalize()
+    with self.assertRaisesRegex(ValueError, 'binding failed'):
+      with config.unlock_config():
+        with config.unlock_config():
+          raise ValueError('binding failed')
+
+    self.assertTrue(config.config_is_locked())
+    with self.assertRaises(RuntimeError):
+      config.bind_parameter('configurable2.kwarg1', 5)
+
+  def testNestedUnlockConfigCaughtErrorKeepsOuterConfigUnlocked(self):
+    config.finalize()
+    with config.unlock_config():
+      with self.assertRaises(ValueError):
+        with config.unlock_config():
+          config.bind_parameter('configurable2.invalid_kwarg', 4)
+      self.assertFalse(config.config_is_locked())
+      config.bind_parameter('configurable2.kwarg1', 3)
+    self.assertTrue(config.config_is_locked())
+    self.assertEqual(configurable2(1), (1, 3))
+
+  def testUnlockConfigRestoresInitiallyUnlockedStateAfterError(self):
+    self.assertFalse(config.config_is_locked())
+    with self.assertRaisesRegex(ValueError, 'binding failed'):
+      with config.unlock_config():
+        config.finalize()
+        raise ValueError('binding failed')
+
+    self.assertFalse(config.config_is_locked())
+    config.bind_parameter('configurable2.kwarg1', 3)
+    self.assertEqual(configurable2(1), (1, 3))
+
   def testFinalizeHooks(self):
     self.skipTest('b/137302565')
     old_finalize_hooks = config._FINALIZE_HOOKS[:]
