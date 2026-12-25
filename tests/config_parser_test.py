@@ -230,6 +230,23 @@ class ConfigParserTest(absltest.TestCase):
       I'm a triple quoted string too!
     '''""")
 
+  def testAdjacentStringLiterals(self):
+    literals = [
+        "'a' '' 'b'",
+        "'' 'b'",
+        "'a' ''",
+        "'' ''",
+        '"a" "" "b"',
+        "'a' "" 'b'",
+        "'a' 'b'",
+        "r'a' '' r'b'",
+        "b'a' b'' b'b'",
+        "('a'\n ''\n 'b')",
+    ]
+    for literal in literals:
+      with self.subTest(literal=literal):
+        self._validate_against_literal_eval(literal)
+
   def testConfigurableReferences(self):
     configurable_reference = self._parse_value('@a/scoped/configurable')
     self.assertEqual(configurable_reference.name, 'a/scoped/configurable')

@@ -533,6 +533,10 @@ class ConfigParser(object):
       self._advance()
       is_string = self._current_token.type == tokenize.STRING  # pyrefly: ignore[missing-attribute]
       continue_parsing = was_string and is_string
+      if continue_parsing:
+        # Keep adjacent string tokens separate so empty literals cannot form
+        # a triple-quoted string delimiter.
+        token_value += ' '
 
     return True, value  # pyrefly: ignore[unbound-name]
 
